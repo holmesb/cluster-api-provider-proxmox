@@ -205,6 +205,43 @@ spec:
   - definitions:
     - jsonPatches:
       - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/files/-
+        value:
+          content: |
+            #!/bin/sh
+            # kube-vip adds the control plane's floating address to this node's interface while the node
+            # holds it. Left to find its own address, kubelet can then report the floating address as the
+            # node's InternalIP, which CNIs such as Cilium take as the node's address and kube-apiserver uses
+            # to reach this kubelet. Pin kubelet to the addresses the node routes from now, before kube-vip
+            # runs. With no route to tell from, leave kubelet to find its own.
+            set -e
+            ips=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([^ ]*\).*/\1/p')
+            v6=$(ip -6 route get 2001:4860:4860::8888 2>/dev/null | sed -n 's/.* src \([^ ]*\).*/\1/p')
+            if [ -n "$v6" ]; then ips="${ips:+$ips,}$v6"; fi
+            [ -n "$ips" ] || exit 0
+            f=/etc/default/kubelet
+            if grep -qs -- '--node-ip=' "$f"; then exit 0; fi
+            if grep -qs '^KUBELET_EXTRA_ARGS=' "$f"; then
+              sed -i -E "s/^KUBELET_EXTRA_ARGS=(\"?)/KUBELET_EXTRA_ARGS=\1--node-ip=$ips /" "$f"
+            else
+              echo "KUBELET_EXTRA_ARGS=--node-ip=$ips" >> "$f"
+            fi
+          owner: root:root
+          path: /etc/kubelet-node-ip.sh
+          permissions: "0700"
+      - op: add
+        path: /spec/template/spec/kubeadmConfigSpec/preKubeadmCommands/-
+        value: /etc/kubelet-node-ip.sh
+      selector:
+        apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+        kind: KubeadmControlPlaneTemplate
+        matchResources:
+          controlPlane: true
+    description: Pin kubelet's node address so it never reports kube-vip's floating address
+    name: kubelet-node-ip
+  - definitions:
+    - jsonPatches:
+      - op: add
         path: /spec/template/spec/users
         valueFrom:
           template: |
